@@ -50,16 +50,50 @@ function activeLineSet(view: EditorView): Set<number> {
   return set;
 }
 
+/** Identifies which lines hold the selection, so a cursor move within a line can skip the rebuild. */
+export function activeLinesKey(view: EditorView): string {
+  const { doc, selection } = view.state;
+  return selection.ranges.map((r) => `${doc.lineAt(r.from).number}-${doc.lineAt(r.to).number}`).join();
+}
+
+/** Whether a live-preview plugin must rebuild: on edits, scrolls, reparses, or the cursor changing line. */
+export function needsRebuild(u: ViewUpdate, lastKey: string): boolean {
+  return u.docChanged || u.viewportChanged || syntaxTree(u.startState) !== syntaxTree(u.state) ||
+    (u.selectionSet && activeLinesKey(u.view) !== lastKey);
+}
+
+/** Visible line numbers inside fenced code, where markdown and math syntax is literal text. */
+export function fencedLineSet(view: EditorView): Set<number> {
+  const { state } = view;
+  const set = new Set<number>();
+  for (const { from, to } of view.visibleRanges) {
+    syntaxTree(state).iterate({
+      from,
+      to,
+      enter(node) {
+        if (node.name !== "FencedCode") return;
+        const e = state.doc.lineAt(node.to).number;
+        for (let n = state.doc.lineAt(node.from).number; n <= e; n++) set.add(n);
+        return false;
+      },
+    });
+  }
+  return set;
+}
+
 function buildDecorations(view: EditorView): DecorationSet {
   const { state } = view;
   const decos: Range<Decoration>[] = [];
   const active = activeLineSet(view);
+  const fenced = fencedLineSet(view);
+  for (const n of fenced) decos.push(Decoration.line({ class: "cm-md-fence-line" }).range(state.doc.line(n).from));
 
   // ── Per-line scan: headings, blockquote, HR, list indent + bullet ──────────
   for (const { from, to } of view.visibleRanges) {
     let pos = from;
     while (pos <= to) {
       const line = state.doc.lineAt(pos);
+      if (fenced.has(line.number)) { pos = line.to + 1; continue; }
       const text = line.text;
       const isActive = active.has(line.number);
 
@@ -125,15 +159,8 @@ function buildDecorations(view: EditorView): DecorationSet {
       from,
       to,
       enter(node) {
-        // Fenced code block → tint every line
-        if (node.name === "FencedCode") {
-          const s = state.doc.lineAt(node.from).number;
-          const e = state.doc.lineAt(node.to).number;
-          for (let n = s; n <= e; n++) {
-            decos.push(Decoration.line({ class: "cm-md-fence-line" }).range(state.doc.line(n).from));
-          }
-          return;
-        }
+        // Fenced code is tinted above; its contents are never markdown.
+        if (node.name === "FencedCode") return false;
 
         // Inline markers to conceal: **, *, _, `, ~~
         if (
@@ -157,12 +184,15 @@ function buildDecorations(view: EditorView): DecorationSet {
 export const markdownLiveDecorations = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
+    activeKey: string;
     constructor(view: EditorView) {
       this.decorations = buildDecorations(view);
+      this.activeKey = activeLinesKey(view);
     }
     update(u: ViewUpdate) {
-      if (u.docChanged || u.viewportChanged || u.selectionSet) {
+      if (needsRebuild(u, this.activeKey)) {
         this.decorations = buildDecorations(u.view);
+        this.activeKey = activeLinesKey(u.view);
       }
     }
   },

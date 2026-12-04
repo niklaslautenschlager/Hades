@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo } from "react";
+import { useState, useRef, useEffect, useMemo, memo } from "react";
 import { Send, Bot, User, Loader2, Trash2, AlertCircle, Zap, Plus, MessageSquare, ChevronDown, Sparkles } from "lucide-react";
 import { marked } from "marked";
 import { motion, AnimatePresence } from "framer-motion";
@@ -41,7 +41,7 @@ function buildHelpText(): string {
   return lines.join("\n");
 }
 
-export default function AIAssistant({ goal }: Props) {
+function AIAssistant({ goal }: Props) {
   const {
     chatMessages,
     isChatLoading,
@@ -115,6 +115,11 @@ export default function AIAssistant({ goal }: Props) {
 
   // Command autocomplete
   const hints = useMemo(() => matchingCommands(input), [input]);
+  // Parse each reply once per message list, not on every keystroke or stream token.
+  const messageHtml = useMemo(
+    () => chatMessages.map((m) => (m.role === "user" ? "" : renderAssistantHtml(m.content))),
+    [chatMessages]
+  );
   const isCommand = input.trim().startsWith("/");
   const matchedCommand = useMemo(() => findCommand(input.trim()), [input]);
 
@@ -598,7 +603,7 @@ export default function AIAssistant({ goal }: Props) {
                 <div
                   className="markdown-body prose-chat max-w-[80%] px-3.5 py-2.5 rounded-2xl rounded-tl-sm bg-surface-elevated border border-border"
                   onClick={(e) => handleCitationClick(e.target as HTMLElement)}
-                  dangerouslySetInnerHTML={{ __html: renderAssistantHtml(msg.content) }}
+                  dangerouslySetInnerHTML={{ __html: messageHtml[i] }}
                 />
               )}
             </motion.div>
@@ -728,3 +733,6 @@ export default function AIAssistant({ goal }: Props) {
     </div>
   );
 }
+
+// Memoised: the parent Pomodoro screen re-renders every timer second.
+export default memo(AIAssistant);

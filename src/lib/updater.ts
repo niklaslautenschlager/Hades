@@ -1,5 +1,6 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
+import { flushStore } from "../store/useStore";
 
 const RELEASES_URL =
   "https://api.github.com/repos/niklaslautenschlager/Hades/releases/latest";
@@ -84,5 +85,6 @@ export async function installUpdate(downloadUrl: string): Promise<void> {
 }
 
 export async function restartApp(): Promise<void> {
+  flushStore();
   await invoke("restart_app");
 }

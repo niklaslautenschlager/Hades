@@ -21,10 +21,13 @@ export default function PdfCanvas({ url, storageKey }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
+  const [aspect, setAspect] = useState("1 / 1.414");
   const [zoom, setZoom] = useState(() => useStore.getState().pdfZoom[storageKey] ?? 1);
   const zoomRef = useRef(zoom);
-  const restoredRef = useRef(false);
+  // Fractional page (12.4 = 40% down page 12), so a return lands on the same line, not the page top.
+  const posRef = useRef(1);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const zoomSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Render one page into its placeholder canvas at the container's width × zoom.
   const renderPage = useCallback(async (pageNum: number) => {
@@ -40,6 +43,8 @@ export default function PdfCanvas({ url, storageKey }: Props) {
       const targetW = Math.max(200, (container.clientWidth - 24) * zoomRef.current);
       const scale = (targetW / unscaled.width) * (window.devicePixelRatio || 1);
       const viewport = pdfPage.getViewport({ scale });
+      // The page's own ratio keeps the placeholder the right height once the canvas is evicted.
+      holder.style.aspectRatio = `${unscaled.width} / ${unscaled.height}`;
       const canvas = document.createElement("canvas");
       canvas.width = viewport.width;
       canvas.height = viewport.height;
@@ -49,7 +54,8 @@ export default function PdfCanvas({ url, storageKey }: Props) {
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       await pdfPage.render({ canvasContext: ctx, viewport }).promise;
-      holder.replaceChildren(canvas);
+      pdfPage.cleanup();
+      if (rendered.current.has(pageNum)) holder.replaceChildren(canvas);
     } catch {
       rendered.current.delete(pageNum); // allow a retry
     }
@@ -58,7 +64,6 @@ export default function PdfCanvas({ url, storageKey }: Props) {
   // Load the document.
   useEffect(() => {
     let cancelled = false;
-    restoredRef.current = false;
     rendered.current = new Set();
     setLoading(true);
     setError(null);
@@ -71,6 +76,10 @@ export default function PdfCanvas({ url, storageKey }: Props) {
         const doc = await pdfjs.getDocument({ url }).promise;
         if (cancelled) { await doc.destroy(); return; }
         docRef.current = doc;
+        // Size every placeholder like page 1 so scroll offsets hold before pages render.
+        const first = (await doc.getPage(1)).getViewport({ scale: 1 });
+        if (cancelled) return;
+        setAspect(`${first.width} / ${first.height}`);
         setNumPages(doc.numPages);
         setLoading(false);
       } catch (e) {
@@ -88,43 +97,57 @@ export default function PdfCanvas({ url, storageKey }: Props) {
     };
   }, [url]);
 
-  // After pages mount, render the first few and restore the saved page.
+  function scrollToPos(pos: number) {
+    const container = scrollRef.current;
+    const holder = container?.querySelector<HTMLElement>(`[data-page="${Math.floor(pos)}"]`);
+    if (!container || !holder) return;
+    container.scrollTop = holder.offsetTop + (pos % 1) * holder.offsetHeight;
+  }
+
+  // Once the placeholders exist, jump to the saved position and render around it.
   useEffect(() => {
     if (numPages === 0) return;
-    // Render initial pages.
-    for (let p = 1; p <= Math.min(3, numPages); p++) void renderPage(p);
+    const saved = useStore.getState().pdfPages[storageKey];
+    if (saved && saved >= 1 && saved < numPages + 1) scrollToPos(saved);
+    onScroll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [numPages]);
 
-    if (!restoredRef.current) {
-      restoredRef.current = true;
-      const saved = useStore.getState().pdfPages[storageKey];
-      if (saved && saved > 1 && saved <= numPages) {
-        // Wait a tick for placeholders to lay out, then jump.
-        setTimeout(() => {
-          const holder = scrollRef.current?.querySelector<HTMLElement>(`[data-page="${saved}"]`);
-          holder?.scrollIntoView({ block: "start" });
-          for (let p = saved; p < Math.min(saved + 2, numPages + 1); p++) void renderPage(p);
-          setPage(saved);
-        }, 60);
-      }
+  // Leaving the PDF within the save debounce must not lose the last scroll.
+  useEffect(() => () => {
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      useStore.getState().setPdfPage(storageKey, posRef.current);
     }
-  }, [numPages, renderPage, storageKey]);
+  }, [storageKey]);
 
   function onScroll() {
     const container = scrollRef.current;
     if (!container) return;
     const holders = container.querySelectorAll<HTMLElement>("[data-page]");
     const top = container.scrollTop;
-    let current = 1;
+    const view = container.clientHeight;
+    let current = holders[0] ?? null;
     for (const h of holders) {
       const pageNum = Number(h.dataset.page);
-      // Lazy-render pages within ~1.5 viewports of the scroll position.
-      if (Math.abs(h.offsetTop - top) < container.clientHeight * 1.5) void renderPage(pageNum);
-      if (h.offsetTop - 12 <= top) current = pageNum;
+      const dist = Math.abs(h.offsetTop - top);
+      // Lazy-render pages within ~1.5 viewports; drop canvases far off-screen to bound memory.
+      if (dist < view * 1.5) void renderPage(pageNum);
+      else if (dist > view * 4 && h.firstChild) {
+        rendered.current.delete(pageNum);
+        h.replaceChildren();
+      }
+      if (h.offsetTop - 12 <= top) current = h;
     }
-    if (current !== page) setPage(current);
+    if (!current) return;
+    const pageNum = Number(current.dataset.page);
+    const frac = Math.min(0.999, Math.max(0, (top - current.offsetTop) / (current.offsetHeight || 1)));
+    posRef.current = pageNum + Math.round(frac * 1000) / 1000;
+    if (pageNum !== page) setPage(pageNum);
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
-      useStore.getState().setPdfPage(storageKey, current);
+      saveTimer.current = null;
+      useStore.getState().setPdfPage(storageKey, posRef.current);
     }, 400);
   }
 
@@ -132,24 +155,18 @@ export default function PdfCanvas({ url, storageKey }: Props) {
   // Re-render visible pages whenever the zoom factor changes, keeping the
   // current page anchored, and persist the chosen zoom per document.
   useEffect(() => {
+    if (zoomRef.current === zoom) return;
     zoomRef.current = zoom;
+    if (zoomSaveTimer.current) clearTimeout(zoomSaveTimer.current);
+    zoomSaveTimer.current = setTimeout(() => useStore.getState().setPdfZoom(storageKey, zoom), 400);
     if (numPages === 0) return;
-    const container = scrollRef.current;
-    const anchor = page;
+    // Placeholders keep their aspect ratio, so the fractional position survives the re-layout.
+    const pos = posRef.current;
     rendered.current = new Set(); // force re-render at the new scale
-    const top = container?.scrollTop ?? 0;
-    void Promise.resolve().then(async () => {
-      for (let p = Math.max(1, anchor - 1); p <= Math.min(numPages, anchor + 2); p++) {
-        await renderPage(p);
-      }
-      // Keep the page the user was on roughly in view after re-layout.
-      const holder = container?.querySelector<HTMLElement>(`[data-page="${anchor}"]`);
-      if (holder && top > 0) holder.scrollIntoView({ block: "start" });
-    });
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => useStore.getState().setPdfZoom(storageKey, zoom), 400);
+    scrollToPos(pos);
+    onScroll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [zoom, numPages]);
+  }, [zoom]);
 
   function adjustZoom(delta: number) {
     setZoom((z) => Math.max(0.5, Math.min(3, Math.round((z + delta) * 100) / 100)));
@@ -216,8 +233,8 @@ export default function PdfCanvas({ url, storageKey }: Props) {
           <div
             key={i}
             data-page={i + 1}
-            className="mx-auto mb-3 bg-white rounded shadow-sm min-h-[200px]"
-            style={{ width: `${100 * zoom}%`, maxWidth: `${900 * zoom}px` }}
+            className="mx-auto mb-3 bg-white rounded shadow-sm"
+            style={{ width: `${100 * zoom}%`, maxWidth: `${900 * zoom}px`, aspectRatio: aspect }}
           />
         ))}
       </div>

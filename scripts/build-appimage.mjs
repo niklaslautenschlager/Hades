@@ -16,7 +16,7 @@
 //   the tools; then run this script)
 
 import { spawnSync } from "child_process";
-import { existsSync, mkdirSync, symlinkSync, unlinkSync, readFileSync } from "fs";
+import { existsSync, mkdirSync, symlinkSync, unlinkSync, readFileSync, readdirSync } from "fs";
 import { tmpdir, homedir } from "os";
 import { join, resolve } from "path";
 import { fileURLToPath } from "url";
@@ -65,8 +65,13 @@ const env = {
   PATH: `${pluginDir}:${process.env.PATH}`,
 };
 
+// Bundled libwayland breaks host Mesa EGL (EGL_BAD_PARAMETER); see build.yml.
+for (const f of readdirSync(join(APPDIR, "usr/lib"))) {
+  if (f.startsWith("libwayland-")) unlinkSync(join(APPDIR, "usr/lib", f));
+}
+
 console.log("Running linuxdeploy…");
-const result = spawnSync(linuxdeploy, ["--appdir", APPDIR, "--output", "appimage"], {
+const result = spawnSync(linuxdeploy, ["--appdir", APPDIR, "--exclude-library", "libwayland-*", "--output", "appimage"], {
   env,
   stdio: "inherit",
 });

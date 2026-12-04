@@ -15,6 +15,7 @@ import {
 } from "@codemirror/view";
 import { type Range } from "@codemirror/state";
 import katex from "katex";
+import { activeLinesKey, fencedLineSet, needsRebuild } from "./markdownDecorations";
 
 class MathWidget extends WidgetType {
   constructor(readonly tex: string, readonly display: boolean) {
@@ -57,13 +58,14 @@ const MATH_RE = /\$\$([^\n]+?)\$\$|\$([^$\n]+?)\$/g;
 function buildMath(view: EditorView): DecorationSet {
   const { state } = view;
   const active = activeLineSet(view);
+  const fenced = fencedLineSet(view);
   const decos: Range<Decoration>[] = [];
 
   for (const { from, to } of view.visibleRanges) {
     let pos = from;
     while (pos <= to) {
       const line = state.doc.lineAt(pos);
-      if (!active.has(line.number) && line.text.includes("$")) {
+      if (!active.has(line.number) && !fenced.has(line.number) && line.text.includes("$")) {
         MATH_RE.lastIndex = 0;
         let m: RegExpExecArray | null;
         while ((m = MATH_RE.exec(line.text)) !== null) {
@@ -86,12 +88,15 @@ function buildMath(view: EditorView): DecorationSet {
 export const mathLiveDecorations = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
+    activeKey: string;
     constructor(view: EditorView) {
       this.decorations = buildMath(view);
+      this.activeKey = activeLinesKey(view);
     }
     update(u: ViewUpdate) {
-      if (u.docChanged || u.viewportChanged || u.selectionSet) {
+      if (needsRebuild(u, this.activeKey)) {
         this.decorations = buildMath(u.view);
+        this.activeKey = activeLinesKey(u.view);
       }
     }
   },

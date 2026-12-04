@@ -1,8 +1,8 @@
-# Hades `v0.8.1`
+# Hades `v0.8.2`
 
 > **Early software.** Bugs and missing features are expected. Use at your own risk and back up any important data.
 >
-> 🆕 **New in 0.8.1:** four new light themes (22 in total), a Pomodoro cycle that restarts every day, a study-focused AI across every provider that indexes your notes, PDFs, events and tasks without needing Ollama, a **Cloud Sync (Beta)** rebuilt around conflict copies instead of overwrites, flashcards that never disappear after a review, and an opt-in **MCP bridge** for your schedule, open notes and stats. Past notes live in **[docs/updates/](docs/updates/)**.
+> 🆕 **New in 0.8.2:** notes and PDFs **remember where you were** when you switch modules or tabs, a lighter app (batched saves, fewer re-renders, raw-byte file I/O), calculator, folder-move and flashcard-shortcut fixes, and an AppImage that no longer crashes on newer Linux systems. Past notes live in **[docs/updates/](docs/updates/)**.
 
 A focused, distraction-free desktop productivity suite built for students and knowledge workers. Hades combines a Pomodoro timer with an AI study assistant, a markdown note editor, calendar, task manager, flashcards with spaced repetition, and detailed focus statistics — all in one unified interface.
 

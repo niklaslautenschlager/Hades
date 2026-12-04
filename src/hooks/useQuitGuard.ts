@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useStore } from "../store/useStore";
+import { useStore, flushStore } from "../store/useStore";
 import { flushPendingForQuit } from "../lib/noteSync";
 import { countPending } from "../lib/syncReconcile";
 
@@ -8,8 +8,12 @@ export function useQuitGuard() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let disposed = false;
+    const flushIfHidden = () => { if (document.visibilityState === "hidden") flushStore(); };
+    window.addEventListener("pagehide", flushStore);
+    document.addEventListener("visibilitychange", flushIfHidden);
 
     getCurrentWindow().onCloseRequested(async event => {
+      flushStore();
       const s = useStore.getState();
 
       // Let it close if sync is off, nothing is waiting to be pushed, or the user already chose to quit
@@ -42,6 +46,8 @@ export function useQuitGuard() {
 
     return () => {
       disposed = true;
+      window.removeEventListener("pagehide", flushStore);
+      document.removeEventListener("visibilitychange", flushIfHidden);
       unlisten?.();
     };
   }, []);

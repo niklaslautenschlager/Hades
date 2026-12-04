@@ -122,3 +122,21 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.tauri-args }}
+
+      # The AppImage bundles Ubuntu 22.04's libwayland-*, which is ABI-incompatible
+      # with newer host Mesa: WebKit aborts with "Could not create default EGL
+      # display: EGL_BAD_PARAMETER" (even under X11). Dropping them makes the host
+      # copy load. Tauri's bundler has no linuxdeploy exclude hook, so repack here.
+      - name: Strip bundled libwayland from AppImage
+        if: matrix.os == 'ubuntu-22.04'
+        working-directory: src-tauri/target/release/bundle/appimage
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          img=$(ls *.AppImage)
+          ./"$img" --appimage-extract >/dev/null
+          rm -f squashfs-root/usr/lib/libwayland-*
+          curl -sSfL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 ./appimagetool -n squashfs-root "$img"
+          gh release upload "${{ github.ref_name }}" "$img" --clobber

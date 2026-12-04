@@ -30,13 +30,18 @@ interface ShellProps {
   children: React.ReactNode;
 }
 
+// Its own subscriber so the per-second tick re-renders this text, not the whole shell.
+function TimerText() {
+  const timeLeft = useStore((s) => s.timeLeft);
+  return <>{String(Math.floor(timeLeft / 60)).padStart(2, "0")}:{String(timeLeft % 60).padStart(2, "0")}</>;
+}
+
 export default function Shell({ children }: ShellProps) {
-  const { activeModule, setActiveModule, isRunning, timeLeft, theme, setTheme } = useStore(
+  const { activeModule, setActiveModule, isRunning, theme, setTheme } = useStore(
     useShallow((s) => ({
       activeModule: s.activeModule,
       setActiveModule: s.setActiveModule,
       isRunning: s.isRunning,
-      timeLeft: s.timeLeft,
       theme: s.theme,
       setTheme: s.setTheme,
     }))
@@ -45,9 +50,6 @@ export default function Shell({ children }: ShellProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
   const themeWrapRef = useRef<HTMLDivElement>(null);
-
-  const mins = String(Math.floor(timeLeft / 60)).padStart(2, "0");
-  const secs = String(timeLeft % 60).padStart(2, "0");
 
   // Close theme popover on outside click / Escape
   useEffect(() => {
@@ -135,7 +137,7 @@ export default function Shell({ children }: ShellProps) {
                        transition-all duration-150"
             title="Back to Focus"
           >
-            {mins}:{secs}
+            <TimerText />
           </motion.button>
         )}
 

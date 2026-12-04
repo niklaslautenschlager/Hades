@@ -4,7 +4,12 @@
 
 export const WHATS_NEW = `Recent highlights in Hades:
 
-Latest patch
+Latest patch (0.8.2)
+- Notes keep their cursor and scroll position when you switch modules or tabs; PDFs reopen at the exact spot you left, even after a restart.
+- Lighter: saves are batched instead of written on every keystroke or timer second, fewer re-renders while a timer runs, and PDFs and the search index go to disk as raw bytes with atomic writes.
+- Fixes: calculator factorials (5!) and large results (1e20), folders can't be moved into themselves, undoing a deletion reopens the note, Ctrl+Enter saves a flashcard on Linux and Windows, and the Linux AppImage no longer crashes on newer Mesa.
+
+Previous patch (0.8.1)
 - Four new light themes (Monochrome, Blue & Paper, Honeyed Naturals, Pastel), 22 in total.
 - The Pomodoro cycle now restarts each calendar day, so yesterday's progress never triggers a long break today.
 - The AI stays on study topics with every provider, indexes your notes, PDFs, events and tasks without needing Ollama, and sees the note and PDF you have open. New agent tools: query_schedule, list_open_notes, read_open_note, read_open_pdf, get_study_stats, update_study_stats.

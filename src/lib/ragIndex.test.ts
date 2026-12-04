@@ -28,7 +28,7 @@ const h = vi.hoisted(() => {
     return v;
   }
 
-  const invoke = vi.fn(async (cmd: string, args: Record<string, unknown>) => {
+  const invoke = vi.fn(async (cmd: string, args: Record<string, unknown>, opts?: { headers: Record<string, string> }) => {
     switch (cmd) {
       case "app_data_read": {
         const f = files.get(args.relPath as string);
@@ -36,7 +36,7 @@ const h = vi.hoisted(() => {
         return f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength);
       }
       case "app_data_write":
-        files.set(args.relPath as string, Uint8Array.from(args.contents as number[]));
+        files.set(opts!.headers["x-rel-path"], new Uint8Array(args as unknown as Uint8Array));
         return undefined;
       case "app_data_remove":
         files.delete(args.relPath as string);
@@ -230,9 +230,9 @@ describe("embedder selection and recording", () => {
     // Probe succeeds, then the real batch fails.
     let calls = 0;
     const real = h.invoke.getMockImplementation()!;
-    h.invoke.mockImplementation(async (cmd, args) => {
+    h.invoke.mockImplementation(async (cmd, args, opts) => {
       if (cmd === "embed_texts" && ++calls > 1) throw new Error("Embedding request failed: reset");
-      return real(cmd, args);
+      return real(cmd, args, opts);
     });
     try {
       await rag.rebuildIndex();
