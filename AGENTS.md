@@ -65,6 +65,10 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1
 
 Why: Wayland support in WebKit2GTK is incomplete. Removing these causes blank windows or crashes on Wayland systems (including CachyOS, Ubuntu with Wayland, etc.). They must be set before GTK initialises, which is why `main.rs` sets them before calling `hades_lib::run()`.
 
+### AppImage must not bundle libwayland — do not remove
+
+The release workflow (`Strip bundled libwayland from AppImage` step) and `scripts/build-appimage.mjs` remove `libwayland-*` from the AppImage. The copies bundled from the Ubuntu 22.04 build host are ABI-incompatible with newer host Mesa, so WebKit aborts with `Could not create default EGL display: EGL_BAD_PARAMETER` on both Wayland and X11 sessions. The env vars above do not fix this.
+
 ### CI/CD — all three platforms must build
 
 `.github/workflows/build.yml` runs builds on Linux, macOS, and Windows. Do not disable or remove any platform from the matrix. PRs run type-check + `cargo check`. Tag pushes produce release artifacts via `tauri-apps/tauri-action`.
