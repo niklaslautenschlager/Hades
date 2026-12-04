@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { persist, type PersistStorage, type StorageValue } from "zustand/middleware";
 import { playSound } from "../lib/sound";
 import {
   applyPlanLocally,
@@ -515,6 +515,44 @@ function makeDeviceId(): string {
 function todayStr(): string {
   return new Date().toISOString().split("T")[0];
 }
+
+// Persisting stringifies the whole store, so batch the per-keystroke writes and skip timer ticks.
+let pendingWrite: { name: string; value: StorageValue<unknown> } | null = null;
+let lastState: Record<string, unknown> | null = null;
+let writeTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Write any batched store change now; call before the app closes or restarts. */
+export function flushStore() {
+  if (writeTimer) clearTimeout(writeTimer);
+  writeTimer = null;
+  if (!pendingWrite) return;
+  const { name, value } = pendingWrite;
+  pendingWrite = null;
+  window.localStorage.setItem(name, JSON.stringify(value));
+}
+
+const batchedStorage: PersistStorage<unknown> = {
+  getItem: (name) => {
+    const raw = window.localStorage.getItem(name);
+    return raw === null ? null : JSON.parse(raw);
+  },
+  setItem: (name, value) => {
+    pendingWrite = { name, value };
+    const state = value.state as Record<string, unknown>;
+    const prev = lastState;
+    lastState = state;
+    // A running timer changes only timeLeft each second; that waits for the next real change or a flush.
+    const tickOnly = !!prev && Object.keys(state).every((k) => k === "timeLeft" || state[k] === prev[k]);
+    if (!writeTimer && !tickOnly) writeTimer = setTimeout(flushStore, 1000);
+  },
+  removeItem: (name) => {
+    pendingWrite = null;
+    window.localStorage.removeItem(name);
+  },
+};
+
+// Shared so partialize hands the batched storage the same reference each time, keeping tick detection exact.
+const EMPTY: never[] = [];
 
 export const useStore = create<AppState>()(
   persist(
@@ -1109,18 +1147,25 @@ export const useStore = create<AppState>()(
             notes: [...s.notes, ...s.lastDeletedNotes.map((n) => ({ ...n, updatedAt: restoredAt }))],
             deletedNoteIds,
             lastDeletedNotes: null,
+            openNoteIds: firstNote && !s.openNoteIds.includes(firstNote.id) ? [...s.openNoteIds, firstNote.id] : s.openNoteIds,
             activeNoteId: firstNote ? firstNote.id : s.activeNoteId,
             hasPendingChanges: s.syncEnabled ? true : s.hasPendingChanges,
           };
         }),
       clearDeletionUndo: () => set({ lastDeletedNotes: null }),
       moveNote: (id, newParentId) =>
-        set((s) => ({
-          notes: s.notes.map((n) =>
-            n.id === id ? { ...n, parentId: newParentId, updatedAt: new Date().toISOString() } : n
-          ),
-          hasPendingChanges: s.syncEnabled ? true : s.hasPendingChanges,
-        })),
+        set((s) => {
+          // Refuse to move a folder into itself or its own subtree, which would orphan the cycle.
+          for (let p = newParentId; p; p = s.notes.find((n) => n.id === p)?.parentId ?? null) {
+            if (p === id) return {};
+          }
+          return {
+            notes: s.notes.map((n) =>
+              n.id === id ? { ...n, parentId: newParentId, updatedAt: new Date().toISOString() } : n
+            ),
+            hasPendingChanges: s.syncEnabled ? true : s.hasPendingChanges,
+          };
+        }),
       setActiveNote: (id) =>
         set((s) => {
           if (id == null) return { activeNoteId: null };
@@ -1597,6 +1642,16 @@ export const useStore = create<AppState>()(
     {
       name: "hades-store",
       version: 12,
+      // No window (plain Node tests) means no persistence, as zustand's default storage behaves.
+      storage: typeof window === "undefined" ? undefined : (batchedStorage as PersistStorage<AppState>),
+      // chatMessages mirrors the active conversation, so it's rebuilt here instead of stored twice.
+      merge: (persisted, current) => {
+        const m = { ...current, ...(persisted as Partial<AppState>) };
+        const conv = Array.isArray(m.conversations)
+          ? m.conversations.find((c) => c.id === m.activeConversationId)
+          : undefined;
+        return { ...m, chatMessages: conv?.messages ?? [] };
+      },
       migrate: (persisted: any, version) => {
         if (!persisted) return persisted;
         if (version < 2) {
@@ -1705,7 +1760,8 @@ export const useStore = create<AppState>()(
         taskFinishPrompt: null,
         assistantSeed: null,
         lastDeletedNotes: null,
-        toasts: [],
+        toasts: EMPTY,
+        chatMessages: EMPTY,
         isChatLoading: false,
         notePdfUrl: null,
         notePdfFileName: "",

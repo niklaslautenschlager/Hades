@@ -35,7 +35,7 @@ function tokenize(input: string): Token[] {
     if (ch === "(") { tokens.push({ type: "lparen" }); i++; continue; }
     if (ch === ")") { tokens.push({ type: "rparen" }); i++; continue; }
     if (ch === ",") { tokens.push({ type: "comma" }); i++; continue; }
-    if ("+-*/^%".includes(ch)) {
+    if ("+-*/^%!".includes(ch)) {
       tokens.push({ type: "op", value: ch });
       i++; continue;
     }
@@ -77,6 +77,8 @@ const FUNCTIONS: Record<string, (...args: number[]) => number> = {
   floor: Math.floor, ceil: Math.ceil, round: Math.round,
   fact: (n: number) => {
     if (n < 0 || !Number.isInteger(n)) return NaN;
+    // 171! overflows a double, so stop before looping on huge inputs.
+    if (n > 170) return Infinity;
     let r = 1;
     for (let i = 2; i <= n; i++) r *= i;
     return r;
@@ -146,7 +148,7 @@ function parseUnary(p: Parser): number {
 function parseFactorial(p: Parser): number {
   let v = parsePrimary(p);
   // Postfix factorial: 5!
-  while (p.pos < p.tokens.length && p.tokens[p.pos].type === "op" && (p.tokens[p.pos] as any).value === "!") {
+  while (p.pos < p.tokens.length && p.tokens[p.pos].type === "op" && (p.tokens[p.pos] as { value: string }).value === "!") {
     p.pos++;
     v = FUNCTIONS.fact(v);
   }
@@ -194,14 +196,7 @@ function parsePrimary(p: Parser): number {
 }
 
 function evaluate(input: string): number {
-  // Tokenize first; treat trailing `!` as factorial postfix via op token.
-  // Replace `!` with op marker (only postfix usage supported)
-  const massaged = input.replace(/!/g, " !"); // separate for tokenizer
-  const rawTokens = tokenize(massaged);
-  // Allow `!` to be a postfix op — convert from ident parser
-  const tokens: Token[] = rawTokens.map((t) =>
-    t.type === "ident" && t.value === "!" ? { type: "op", value: "!" } : t
-  );
+  const tokens = tokenize(input);
   const parser: Parser = { pos: 0, tokens };
   const result = parseExpr(parser);
   if (parser.pos !== tokens.length) throw new Error("Unexpected trailing tokens");
@@ -335,7 +330,8 @@ export default function Calculator({ onClose }: Props) {
 
   function formatNumber(n: number): string {
     if (Number.isInteger(n) && Math.abs(n) < 1e15) return String(n);
-    return n.toPrecision(12).replace(/\.?0+$/, "");
+    // Round-trip through Number so trailing zeros go without touching an exponent.
+    return String(Number(n.toPrecision(12)));
   }
 
   function commit() {

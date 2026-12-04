@@ -17,6 +17,11 @@ function relPath(id: string): string {
   return `library/${id}.pdf`;
 }
 
+// Bytes go as a raw IPC body: a JSON number array would be several times larger.
+function writeAppData(path: string, bytes: Uint8Array): Promise<void> {
+  return invoke("app_data_write", bytes, { headers: { "x-rel-path": path } });
+}
+
 // Hidden extracted-text cache, so the AI can read a PDF's content cheaply
 // (and accurately) without re-running pdf.js every time.
 function textRelPath(id: string): string {
@@ -123,9 +128,9 @@ async function ocrPdf(bytes: Uint8Array, onPage?: (n: number, total: number) => 
     await page.render({ canvasContext: ctx, viewport }).promise;
     const blob: Blob | null = await new Promise((res) => canvas.toBlob(res, "image/png"));
     if (!blob) continue;
-    const png = Array.from(new Uint8Array(await blob.arrayBuffer()));
+    const png = new Uint8Array(await blob.arrayBuffer());
     try {
-      const text = await invoke<string>("ocr_image", { png, lang: null });
+      const text = await invoke<string>("ocr_image", png);
       if (text.trim()) parts.push(text.trim());
     } catch { /* skip a failed page */ }
   }
@@ -183,7 +188,7 @@ function titleFromFileName(fileName: string): string {
 
 async function importPdfBytes(bytes: Uint8Array, fileName: string): Promise<LibraryDoc> {
   const id = uid();
-  await invoke("app_data_write", { relPath: relPath(id), contents: Array.from(bytes) });
+  await writeAppData(relPath(id), bytes);
 
   const meta = await extractMetadata(bytes);
 
@@ -191,10 +196,7 @@ async function importPdfBytes(bytes: Uint8Array, fileName: string): Promise<Libr
   // Uses the full cascade (text layer → OCR fallback).
   try {
     const { text } = await extractPdfMarkdown(bytes, { name: fileName });
-    await invoke("app_data_write", {
-      relPath: textRelPath(id),
-      contents: Array.from(new TextEncoder().encode(text)),
-    });
+    await writeAppData(textRelPath(id), new TextEncoder().encode(text));
   } catch { /* best-effort */ }
 
   return {
@@ -252,10 +254,7 @@ export async function libraryDocText(doc: LibraryDoc): Promise<string> {
   if (cachedText) return cachedText;
   const { text } = await extractPdfMarkdown(await libraryDocBytes(doc), { name: doc.title || doc.fileName });
   try {
-    await invoke("app_data_write", {
-      relPath: textRelPath(doc.id),
-      contents: Array.from(new TextEncoder().encode(text)),
-    });
+    await writeAppData(textRelPath(doc.id), new TextEncoder().encode(text));
   } catch { /* ignore */ }
   return text;
 }

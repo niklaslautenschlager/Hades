@@ -6,7 +6,7 @@ import {
   drawSelection,
   highlightActiveLine,
 } from "@codemirror/view";
-import { EditorState, Compartment, Prec, Annotation, Transaction } from "@codemirror/state";
+import { EditorState, EditorSelection, Compartment, Prec, Annotation, Transaction, type StateEffect } from "@codemirror/state";
 import {
   defaultKeymap,
   history,
@@ -80,6 +80,15 @@ const ASSIST_ACTIONS: { id: AssistAction; label: string }[] = [
 
 // Marks edits applied from the store so the update listener does not echo them back.
 const fromStore = Annotation.define<boolean>();
+
+// The editor unmounts on every tab or module switch; this keeps each note's cursor and scroll for the session.
+// Recorded as they change, not on unmount, so a view torn down before its restore lands can't overwrite it.
+const savedViews = new Map<string, { anchor: number; head: number; length: number; scroll: StateEffect<unknown> }>();
+
+function saveView(noteId: string, v: EditorView) {
+  const { anchor, head } = v.state.selection.main;
+  savedViews.set(noteId, { anchor, head, length: v.state.doc.length, scroll: v.scrollSnapshot() });
+}
 
 export default function Editor({ noteId, content, onChange }: Props) {
   const isVimMode = useStore((s) => s.isVimMode);
@@ -352,14 +361,18 @@ export default function Editor({ noteId, content, onChange }: Props) {
           onChangeRef.current(text);
         }
         if (update.selectionSet || update.docChanged) {
+          saveView(noteId, update.view);
           // Debounce so the popover appears after the drag settles, not during.
           if (assistTimer.current) clearTimeout(assistTimer.current);
           assistTimer.current = setTimeout(refreshAssistFromSelection, 250);
         }
       });
 
+      const saved = savedViews.get(noteId);
+      const clamp = (n: number) => Math.min(n, content.length);
       const state = EditorState.create({
         doc: content,
+        selection: saved ? EditorSelection.single(clamp(saved.anchor), clamp(saved.head)) : undefined,
         extensions: [
           // Core
           vimCompartment.current.of(isVimMode ? vim() : []),
@@ -419,10 +432,13 @@ export default function Editor({ noteId, content, onChange }: Props) {
           EditorView.lineWrapping,
           baseTheme,
           updateListener,
+          EditorView.domEventHandlers({ scroll: (_e, v) => { saveView(noteId, v); } }),
         ],
       });
 
-      const view = new EditorView({ state, parent: editorRef.current });
+      // A snapshot points into the old text, so only reuse it when the note didn't change while away.
+      const scrollTo = saved && saved.length === content.length ? saved.scroll : undefined;
+      const view = new EditorView({ state, parent: editorRef.current, scrollTo });
       viewRef.current = view;
 
       // Let other components (Calculator, AI assists) read/edit via the bridge.

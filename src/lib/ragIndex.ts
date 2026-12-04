@@ -198,7 +198,8 @@ async function persist(): Promise<void> {
     empty: Object.fromEntries(emptySources),
   };
   const bytes = new TextEncoder().encode(JSON.stringify(file));
-  await invoke("app_data_write", { relPath: INDEX_PATH, contents: Array.from(bytes) });
+  // Raw IPC body: a JSON number array would be several times larger.
+  await invoke("app_data_write", bytes, { headers: { "x-rel-path": INDEX_PATH } });
 }
 
 // ── Embedders ────────────────────────────────────────────────────────────────

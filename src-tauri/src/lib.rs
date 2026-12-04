@@ -386,30 +386,64 @@ fn resolve_app_data(app: &tauri::AppHandle, rel_path: &str) -> Result<std::path:
     Ok(base.join(rel))
 }
 
-#[tauri::command]
-async fn app_data_write(app: tauri::AppHandle, rel_path: String, contents: Vec<u8>) -> Result<(), String> {
-    let target = resolve_app_data(&app, &rel_path)?;
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {}", e))?;
+// Binary payloads arrive as a raw IPC body; the postMessage fallback sends them as a JSON number array.
+fn request_bytes(request: &tauri::ipc::Request<'_>) -> Result<Vec<u8>, String> {
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => Ok(bytes.clone()),
+        tauri::ipc::InvokeBody::Json(serde_json::Value::Array(items)) => items
+            .iter()
+            .map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok()).ok_or_else(|| "Invalid byte payload".to_string()))
+            .collect(),
+        _ => Err("Expected a byte payload".to_string()),
     }
-    std::fs::write(&target, &contents).map_err(|e| format!("write failed: {}", e))
+}
+
+fn request_header(request: &tauri::ipc::Request<'_>, name: &str) -> Option<String> {
+    request.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
+}
+
+// File I/O and Tesseract block, so they run on the blocking pool instead of stalling async workers.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| format!("task failed: {}", e))?
+}
+
+#[tauri::command]
+async fn app_data_write(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let rel_path = request_header(&request, "x-rel-path").ok_or_else(|| "Missing x-rel-path header".to_string())?;
+    let target = resolve_app_data(&app, &rel_path)?;
+    let contents = request_bytes(&request)?;
+    blocking(move || {
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {}", e))?;
+        }
+        // Write beside the target, then rename over it, so a crash mid-write can't leave a truncated file.
+        let mut tmp = target.clone().into_os_string();
+        tmp.push(".tmp");
+        std::fs::write(&tmp, &contents).map_err(|e| format!("write failed: {}", e))?;
+        std::fs::rename(&tmp, &target).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("write failed: {}", e)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
 async fn app_data_read(app: tauri::AppHandle, rel_path: String) -> Result<tauri::ipc::Response, String> {
     let target = resolve_app_data(&app, &rel_path)?;
-    let bytes = std::fs::read(&target).map_err(|e| format!("read failed: {}", e))?;
+    let bytes = blocking(move || std::fs::read(&target).map_err(|e| format!("read failed: {}", e))).await?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
 async fn app_data_remove(app: tauri::AppHandle, rel_path: String) -> Result<(), String> {
     let target = resolve_app_data(&app, &rel_path)?;
-    match std::fs::remove_file(&target) {
+    blocking(move || match std::fs::remove_file(&target) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("remove failed: {}", e)),
-    }
+    })
+    .await
 }
 
 // ─── Embeddings (local Ollama) ──────────────────────────────────────────────
@@ -484,33 +518,37 @@ fn tesseract_path() -> Option<std::path::PathBuf> {
 }
 
 #[tauri::command]
-fn ocr_available() -> bool {
-    tesseract_path().is_some()
+async fn ocr_available() -> Result<bool, String> {
+    blocking(|| Ok(tesseract_path().is_some())).await
 }
 
 #[tauri::command]
-async fn ocr_image(png: Vec<u8>, lang: Option<String>) -> Result<String, String> {
-    let bin = tesseract_path().ok_or_else(|| "Tesseract is not installed".to_string())?;
-    let lang = lang.unwrap_or_else(|| "eng".to_string());
+async fn ocr_image(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let png = request_bytes(&request)?;
+    let lang = request_header(&request, "x-ocr-lang").unwrap_or_else(|| "eng".to_string());
+    blocking(move || {
+        let bin = tesseract_path().ok_or_else(|| "Tesseract is not installed".to_string())?;
 
-    // Write the PNG to a temp file, OCR it to stdout, then clean up.
-    let mut tmp = std::env::temp_dir();
-    tmp.push(format!("hades-ocr-{}.png", std::process::id().to_string() + &rand_suffix()));
-    std::fs::write(&tmp, &png).map_err(|e| format!("Cannot write temp image: {}", e))?;
+        // Write the PNG to a temp file, OCR it to stdout, then clean up.
+        let mut tmp = std::env::temp_dir();
+        tmp.push(format!("hades-ocr-{}.png", std::process::id().to_string() + &rand_suffix()));
+        std::fs::write(&tmp, &png).map_err(|e| format!("Cannot write temp image: {}", e))?;
 
-    let output = std::process::Command::new(&bin)
-        .arg(&tmp)
-        .arg("stdout")
-        .arg("-l")
-        .arg(&lang)
-        .output();
-    let _ = std::fs::remove_file(&tmp);
+        let output = std::process::Command::new(&bin)
+            .arg(&tmp)
+            .arg("stdout")
+            .arg("-l")
+            .arg(&lang)
+            .output();
+        let _ = std::fs::remove_file(&tmp);
 
-    match output {
-        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).to_string()),
-        Ok(o) => Err(format!("OCR failed: {}", String::from_utf8_lossy(&o.stderr))),
-        Err(e) => Err(format!("Could not run Tesseract: {}", e)),
-    }
+        match output {
+            Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).to_string()),
+            Ok(o) => Err(format!("OCR failed: {}", String::from_utf8_lossy(&o.stderr))),
+            Err(e) => Err(format!("Could not run Tesseract: {}", e)),
+        }
+    })
+    .await
 }
 
 fn rand_suffix() -> String {

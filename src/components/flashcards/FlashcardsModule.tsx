@@ -308,7 +308,7 @@ function AddCardModal({
               placeholder="The answer is..."
               rows={3}
               className="input-base resize-none text-sm"
-              onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) handleSave(); }}
+              onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) handleSave(); }}
             />
           </div>
         </div>
