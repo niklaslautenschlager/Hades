@@ -136,6 +136,8 @@ jobs:
           img=$(ls *.AppImage)
           ./"$img" --appimage-extract >/dev/null
           rm -f squashfs-root/usr/lib/libwayland-*
+          # --appimage-extract leaves the AppDir 0700, which appimagetool rejects.
+          chmod -R a+rX squashfs-root
           curl -sSfL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
           APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 ./appimagetool -n squashfs-root "$img"
